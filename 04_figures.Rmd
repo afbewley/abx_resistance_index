@@ -95,7 +95,8 @@ optimal_abx <- read_xlsx(here("output/optimal_abx.xlsx"))
 
 mean_scores <- optimal_abx %>%
   group_by(hospital_id, order_year, i) %>%
-  mutate(mean_score = mean(score, na.rm = TRUE))
+  mutate(mean_score = mean(score, na.rm = TRUE)) %>%
+  mutate(mean_score = log(mean_score))
 
 combined_results <- mean_scores %>%
   group_by(hospital_id, order_year) %>%
