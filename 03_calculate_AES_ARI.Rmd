@@ -1,0 +1,243 @@
+---
+title: "ARI code 03: Calculate AES (weight) and ARI (score)"
+output: html_document
+author: Alice Bewley
+---
+
+```{r}
+library(tidyverse)
+library(tidytable)
+library(data.table)
+library(janitor)
+library(dplyr)
+library(skimr)
+library(tidylog)
+library(readxl)
+library(writexl)
+library(lubridate)
+library(Hmisc)
+library(magrittr)
+library(viridis)
+library(forcats)
+```
+
+```{r}
+df1 <- read_csv(here("mice output/mice.csv"))
+```
+
+Calculate weight (fraction of isolates susceptible to antibiotic)
+```{r calculate pi}
+#wi = Si / N, where Si = number of isolates susceptible to antibiotic 
+# and N = total number of isolates tested
+
+df1 <- df1 %>%
+  mutate(order_year = year(collection_date))
+
+df_for_weights <- df1 %>%
+  group_by(culture_id, i, print_name) %>%
+  mutate(
+    ampicillin = max(ampicillin),
+    cefazolin = max(cefazolin),
+    ampicillin_sulbactam = max(ampicillin_sulbactam),
+    ceftriaxone = max(ceftriaxone),
+    aztreonam = max(aztreonam),
+    ceftazidime = max(ceftazidime),
+    piperacillin_tazobactam = max(piperacillin_tazobactam),
+    cefepime = max(cefepime),
+    imipenem = max(imipenem),
+    meropenem = max(meropenem),
+    trimethoprim_sulfamethoxazole = max(trimethoprim_sulfamethoxazole),
+    levofloxacin = max(levofloxacin),
+    ciprofloxacin = max(ciprofloxacin),
+    gentamicin = max(gentamicin),
+    amikacin = max(amikacin)
+  )
+
+abx_frequencies <- df_for_weights %>%
+  group_by(culture_id, i, print_name) %>%
+  distinct() %>%
+  ungroup() %>%
+  mutate(
+    ampicillin = as.numeric(ampicillin),
+    cefazolin = as.numeric(cefazolin),
+    ampicillin_sulbactam = as.numeric(ampicillin_sulbactam),
+    ceftriaxone = as.numeric(ceftriaxone),
+    aztreonam = as.numeric(aztreonam),
+    ceftazidime = as.numeric(ceftazidime),
+    piperacillin_tazobactam = as.numeric(piperacillin_tazobactam),
+    cefepime = as.numeric(cefepime),
+    imipenem = as.numeric(imipenem),
+    meropenem = as.numeric(meropenem),
+    trimethoprim_sulfamethoxazole = as.numeric(trimethoprim_sulfamethoxazole),
+    levofloxacin = as.numeric(levofloxacin),
+    ciprofloxacin = as.numeric(ciprofloxacin),
+    gentamicin = as.numeric(gentamicin),
+    amikacin = as.numeric(amikacin)
+  ) %>%
+  group_by(order_year, i) %>%
+  summarise(across(where(is.numeric), ~ sum(!is.na(.)))) %>%
+  ungroup() %>%
+  distinct() %>%
+  pivot_longer(
+    cols = c(ceftriaxone:trimethoprim_sulfamethoxazole),
+    names_to = "abx_string",
+    values_to = "N"
+  )
+
+abx_frequencies_susceptible <- df_for_weights %>%
+  group_by(culture_id, i, print_name) %>%
+  distinct() %>%
+  ungroup() %>%
+  # make all instances of resistance missing so I can count number of times each abx tested susceptible (i.e. value = 0)
+  mutate(
+    ceftriaxone = ifelse(ceftriaxone == "1", NA_real_, as.numeric(ceftriaxone)),
+    gentamicin = ifelse(gentamicin == "1", NA_real_, as.numeric(gentamicin)),
+    amikacin = ifelse(amikacin == "1", NA_real_, as.numeric(amikacin)),
+    ampicillin_sulbactam = ifelse(ampicillin_sulbactam == 1, NA_real_, as.numeric(ampicillin_sulbactam)),
+    ceftazidime = ifelse(ceftazidime == "1", NA_real_, as.numeric(ceftazidime)),
+    levofloxacin = ifelse(levofloxacin == "1", NA_real_, as.numeric(levofloxacin)),
+    meropenem = ifelse(meropenem == "1", NA_real_, as.numeric(meropenem)),
+    cefepime = ifelse(cefepime == "1", NA_real_, as.numeric(cefepime)),
+    cefazolin = ifelse(cefazolin == "1", NA_real_, as.numeric(cefazolin)),
+    ciprofloxacin = ifelse(ciprofloxacin == "1", NA_real_, as.numeric(ciprofloxacin)),
+    ampicillin = ifelse(ampicillin == "1", NA_real_, as.numeric(ampicillin)),
+    trimethoprim_sulfamethoxazole = ifelse(trimethoprim_sulfamethoxazole == "1", NA_real_, as.numeric(trimethoprim_sulfamethoxazole)),
+    imipenem = ifelse(imipenem == "1", NA_real_, as.numeric(imipenem)),
+    piperacillin_tazobactam = ifelse(piperacillin_tazobactam == "1", NA_real_, as.numeric(piperacillin_tazobactam)),
+    aztreonam = ifelse(aztreonam == "1", NA_real_, as.numeric(aztreonam)),
+  ) %>%
+  group_by(order_year, i) %>%
+  summarise(across(where(is.numeric), ~ sum(!is.na(.)))) %>%
+  ungroup() %>%
+  distinct() %>%
+  pivot_longer(
+    cols = c(ceftriaxone:trimethoprim_sulfamethoxazole, ampicillin:cefazolin),
+    names_to = "abx_string",
+    values_to = "si"
+  )
+```
+
+Calculate AES (weights)
+```{r}
+df_resistance <- abx_frequencies %>%
+  left_join(abx_frequencies_susceptible) %>%
+  mutate(wi = si/N)
+
+df_resistance <- df_resistance %>%
+  select(order_year, abx_string, i, wi) %>%
+  distinct()
+
+df_resistance <- df_resistance %>%
+  arrange(abx_string, order_year)
+
+df_resistance %>% fwrite(here(paste0("mice output/antibiotic_weights_mice_", Sys.Date(), ".csv")))
+
+df_resistance <- df_resistance %>%
+  select(order_year, i, abx_string, wi) %>%
+  distinct() %>%
+  pivot_wider(
+    names_from = "abx_string",
+    values_from = "wi",
+    names_prefix = "weight_",
+    id_cols = c("i", "order_year")
+  )
+
+wts <- fread(here("mice output/antibiotic_weights_mice_year.csv"))
+
+wts <- wts %>%
+  group_by(order_year, abx_string) %>%
+  mutate(mean_wt = mean(wi)) %>%
+  mutate(mean_wt = round(mean_wt, 4)) %>%
+  ungroup() %>%
+  select(-i, -wi) %>%
+  group_by(abx_string) %>%
+  distinct()
+
+df_resistance <- abx_frequencies %>%
+  left_join(abx_frequencies_susceptible) %>%
+  mutate(wi = si/N)
+
+df_resistance <- df_resistance %>%
+  select(order_year, abx_string, i, wi) %>%
+  distinct()
+
+df_resistance <- df_resistance %>%
+  arrange(abx_string, order_year)
+
+wts <- df_resistance %>%
+  group_by(abx_string, order_year, i) %>%
+  mutate(mean_wt = mean(wi)) %>%
+  mutate(mean_wt = round(mean_wt, 2)) %>%
+  ungroup() %>%
+  select(-wi) %>%
+  group_by(abx_string) %>%
+  distinct() %>%
+  arrange(abx_string, order_year)
+
+wts %>% fwrite(here(paste0("mice output/antibiotic_weights_mice_", Sys.Date(), ".csv")))
+```
+
+Calculate antibiotic resistance scores
+```{r}
+df_resistance <- df_resistance %>%
+  select(order_year, i, abx_string, wi) %>%
+  distinct() %>%
+  pivot_wider(
+    names_from = "abx_string",
+    values_from = "wi",
+    names_prefix = "weight_",
+    id_cols = c("i", "order_year")
+  )
+
+df_abx_resistance_scores <- df1 %>%
+  left_join(df_resistance, by = c("i", "order_year")) %>%
+  ungroup() %>%
+  group_by(culture_id, i, print_name) %>%
+  mutate(
+    ampicillin = as.numeric(ampicillin),
+    cefazolin = as.numeric(cefazolin),
+    ampicillin_sulbactam = as.numeric(ampicillin_sulbactam),
+    ceftriaxone = as.numeric(ceftriaxone),
+    aztreonam = as.numeric(aztreonam),
+    ceftazidime = as.numeric(ceftazidime),
+    piperacillin_tazobactam = as.numeric(piperacillin_tazobactam),
+    cefepime = as.numeric(cefepime),
+    imipenem = as.numeric(imipenem),
+    meropenem = as.numeric(meropenem),
+    trimethoprim_sulfamethoxazole = as.numeric(trimethoprim_sulfamethoxazole),
+    levofloxacin = as.numeric(levofloxacin),
+    ciprofloxacin = as.numeric(ciprofloxacin),
+    gentamicin = as.numeric(gentamicin),
+    amikacin = as.numeric(amikacin)
+  ) %>%
+  mutate(score = sum(
+    (ceftriaxone * weight_ceftriaxone),
+    (gentamicin * weight_gentamicin),
+    (amikacin * weight_amikacin),
+    (ampicillin_sulbactam * weight_ampicillin_sulbactam),
+    (ceftazidime * weight_ceftazidime),
+    (levofloxacin * weight_levofloxacin),
+    (meropenem * weight_meropenem),
+    (cefepime * weight_cefepime),
+    (cefazolin * weight_cefazolin),
+    (ciprofloxacin * weight_ciprofloxacin),
+    (ampicillin * weight_ampicillin),
+    (trimethoprim_sulfamethoxazole * weight_trimethoprim_sulfamethoxazole),
+    (imipenem * weight_imipenem),
+    (piperacillin_tazobactam * weight_piperacillin_tazobactam),
+    (aztreonam * weight_aztreonam),
+  na.rm = TRUE))
+
+# slice to one row per culture_id/print_name combination
+resistance_scores <- df_abx_resistance_scores %>%
+  ungroup() %>%
+  group_by(culture_id, i, print_name) %>%
+  dplyr::slice(1) %>%
+  select(culture_id, print_name, i, score)
+
+summary(resistance_scores$score)
+
+# export
+resistance_scores %>% write_xlsx(here(paste0("mice output/scores_mice_", Sys.Date(), ".xlsx")))
+```
+

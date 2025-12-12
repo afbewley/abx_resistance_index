@@ -1,0 +1,443 @@
+---
+title: "ARI code 04 - Create figures"
+output: html_document
+author: "Alice Bewley"
+---
+
+```{r, echo = FALSE}
+library(tidyverse)
+library(tidytable)
+library(data.table)
+library(janitor)
+library(dplyr)
+library(skimr)
+library(tidylog)
+library(readxl)
+library(writexl)
+library(lubridate)
+library(Hmisc)
+library(magrittr)
+library(viridis)
+library(forcats)
+```
+
+# Figure 2
+```{r}
+weights_by_year <- read_csv(here("mice output/antibiotic_weights_mice.csv")) %>%
+  group_by(order_year, abx_string) %>%
+  mutate(weight = mean(mean_wt)) %>%
+  ungroup() %>%
+  select(-i, -mean_wt) %>%
+  distinct()
+
+weights_by_year <- weights_by_year %>%
+  filter(abx_string %in% c("ciprofloxacin", "imipenem", "ceftriaxone",
+                           "piperacillin_tazobactam", "meropenem", "cefepime"))
+
+ggplot(weights_by_year, aes(x=order_year, y=weight, color=abx_string)) + 
+  geom_line() +
+  ylim(0.5, 1.0) +
+  geom_point() +
+  theme_bw(base_size = 14) +
+  ylab("Antibiotic Effective Spectrum") +
+  xlab("Year") +
+  scale_x_continuous(breaks = seq(2018, 2023, 1)) +
+  scale_color_discrete(name = "Antibiotic", labels = c("Cefepime", "Ceftriaxone",
+                                                       "Ciprofloxacin", "Imipenem",
+                                                       "Meropenem", "Piperacillin-Tazobactam")) +
+  theme(legend.position = "bottom")
+
+ggsave(
+  paste0("figs/figure2_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 12, height = 10, units = "in",
+  path   = here()
+)
+```
+
+# Supplemental Figure 1
+```{r}
+weights_by_year <- read_csv(here("mice output/antibiotic_weights_mice.csv")) %>%
+  group_by(order_year, abx_string) %>%
+  mutate(weight = mean(mean_wt)) %>%
+  ungroup() %>%
+  select(-i, -mean_wt) %>%
+  distinct()
+
+ggplot(weights_by_year, aes(x=order_year, y=weight, color=abx_string)) + 
+  geom_line() +
+  ylim(0.5, 1.0) +
+  geom_point() +
+  theme_bw(base_size = 14) +
+  ylab("Antibiotic Effective Spectrum") +
+  xlab("Year") +
+  scale_x_continuous(breaks = seq(2018, 2023, 1)) +
+  scale_color_discrete(name = "Antibiotic", labels = c("Amikacin", "Ampicillin",
+                                                       "Ampicillin-Sulbactam", "Aztreonam",
+                                                       "Cefazolin", "Cefepime", "Ceftazidime",
+                                                       "Ceftriaxone", "Ciprofloxacin", "Gentamicin",
+                                                       "Imipenem", "Levofloxacin", "Meropenem",
+                                                       "Piperacillin-Tazobactam",
+                                                       "Trimethoprim-Sulfamethoxazole")) +
+  theme(legend.position = "bottom")
+
+ggsave(
+  paste0("figs/suppfigure1_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 12, height = 10, units = "in",
+  path   = here()
+)
+```
+
+# Figure 4
+```{r}
+optimal_abx <- read_xlsx(here("output/optimal_abx.xlsx"))
+
+mean_scores <- optimal_abx %>%
+  group_by(hospital_id, order_year, i) %>%
+  mutate(mean_score = mean(score, na.rm = TRUE))
+
+combined_results <- mean_scores %>%
+  group_by(hospital_id, order_year) %>%
+  summarise(
+    # Mean of means across imputations
+    mean_MI = mean(mean_score),
+    
+    # Between-imputation variance
+    B_hat = var(mean_score),
+    
+    # Within-imputation variance (average variance within each imputation)
+    W_hat = mean(var(score) / 20),  # Divide by the number of imputations
+    .groups = 'drop'
+  )
+
+# Step 3: Calculate total variance (V_MI) and degrees of freedom (nu)
+combined_results <- combined_results %>%
+  mutate(
+    # Total variance
+    V_MI = W_hat + (1 + 1/20) * B_hat,
+    
+    # Degrees of freedom
+    nu = (20 - 1) * (1 + W_hat))
+
+# Define confidence level
+alpha <- 0.05
+
+# Calculate the confidence interval for each hospital-year combination
+combined_results <- combined_results %>%
+  mutate(
+    # Calculate t
+    t_value = qt(1 - alpha / 2, df = nu),
+    
+    # Standard error
+    se = sqrt(V_MI),
+    
+    # Lower and upper bounds of the confidence interval
+    lower_bound = mean_MI - (t_value * se),
+    upper_bound = mean_MI + (t_value * se)
+  )
+
+combined_results <- combined_results %>%
+  select(hospital_id, order_year, mean_MI, lower_bound, upper_bound)
+
+df_n_cultures <- optimal_abx %>%
+  select(hospital_id, order_year, culture_id, print_name) %>%
+  distinct() %>%
+  group_by(hospital_id, order_year) %>%
+  mutate(n = dplyr::n()) %>%
+  select(hospital_id, order_year, n) %>%
+  distinct()
+
+year_hospital_plot <- combined_results %>%
+  left_join(df_n_cultures) %>%
+  filter(hospital_id %in% c("Hospital 3", "Hospital 6", "Hospital 7", "Hospital 9", "Hospital 10")) %>%
+  distinct()
+
+ggplot(year_hospital_plot, aes(x=order_year, y=mean_MI, color=hospital_id)) + 
+  geom_errorbar(aes(ymin=lower_bound, ymax=upper_bound, width=0.1), position = position_dodge(width = 0.2)) +
+  geom_line(position = position_dodge(width = 0.2)) +
+  geom_point(aes(size = n), position = position_dodge(width = 0.2)) +
+  theme_bw(base_size = 14) +
+  ylab("Antibiotic Resistance Index") +
+  xlab("Year") +
+  scale_x_continuous(breaks = seq(2018, 2023, 1)) +
+  scale_y_continuous(breaks = seq(0, 4, 0.5)) +
+  scale_color_manual(values = colors) + 
+  scale_color_discrete(name = "Hospital", labels = c("Hospital 3", "Hospital 6", "Hospital 7",
+                                                     "Hospital 9", "Hospital 10")) +
+  theme(legend.position = "bottom") + 
+  scale_size(name = "Number of Cultures") +
+  ggtitle("Antibiotic Resistance Index by Hospital and Year")
+
+ggsave(
+  paste0("figs/figure4_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 12, height = 8.5, units = "in",
+  path   = here()
+)
+```
+
+# Supplemental Figure 3
+```{r}
+optimal_abx <- read_xlsx(here("output/optimal_abx.xlsx"))
+
+df_n_cultures <- optimal_abx %>%
+  filter(i == 1) %>%
+  select(hospital_id, order_year, culture_id, print_name) %>%
+  distinct() %>%
+  group_by(hospital_id, order_year) %>%
+  mutate(n = dplyr::n()) %>%
+  select(hospital_id, order_year, n) %>%
+  distinct()
+
+year_hospital_plot <- combined_results %>%
+  left_join(df_n_cultures) %>%
+  distinct()
+
+library(viridis)
+colors <- c("#E41A1C", "#377EB8", "#4DAF4A", "#FF7F00", "#FFFF33", 
+            "#A65628", "#F781BF", "#999999", "#66C2A5", "#00008B")
+
+ggplot(year_hospital_plot, aes(x=order_year, y=mean_MI, color=hospital_id)) + 
+  geom_errorbar(aes(ymin=lower_bound, ymax=upper_bound, width=0.1), position = position_dodge(width = 0.2)) +
+  geom_line(position = position_dodge(width = 0.2)) +
+  geom_point(aes(size = n), position = position_dodge(width = 0.2)) +
+  theme_bw(base_size = 14) +
+  ylab("Antibiotic Resistance Index") +
+  xlab("Year") +
+  scale_x_continuous(breaks = seq(2018, 2023, 1)) +
+  scale_y_continuous(breaks = seq(0, 4, 0.5)) +
+  scale_color_manual(values = colors) + 
+  scale_color_discrete(name = "Hospital", labels = c("Hospital 1", "Hospital 2", "Hospital 3",
+                                                     "Hospital 4", "Hospital 5", "Hospital 6",
+                                                     "Hospital 7", "Hospital 8", "Hospital 9",
+                                                     "Hospital 10")) +
+  theme(legend.position = "bottom") + 
+  scale_size(name = "Number of Cultures") +
+  ggtitle("Antibiotic Resistance Index by Hospital and Year")
+
+ggsave(
+  paste0("figs/suppfigure3_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 12, height = 8.5, units = "in",
+  path   = here()
+)
+```
+
+# Load data for figures 3 and supplemental figure 2
+```{r}
+df1 <- read_csv(here("mice output/mice.csv"))
+resistance_scores <- read_xlsx(here("mice output/scores_mice.xlsx"))
+
+df1 <- df1 %>%
+  left_join(resistance_scores) %>%
+  group_by(culture_id, print_name) %>%
+  mutate(score = mean(score)) %>%
+  dplyr::slice(1) %>%
+  ungroup() %>%
+  distinct()
+
+df1 <- df1 %>%
+  mutate(print_name = case_when(
+    print_name == "achromobacter species"                         ~ "Achromobacter species",
+    print_name == "acinetobacter species"                         ~ "drop",
+    print_name == "acinetobacter calcoaceticus-baumannii complex" ~ "A. calcoaceticus-baumannii complex",
+    print_name == "alcaligenes faecalis"                          ~ "drop",
+    print_name == "citrobacter freundii"                          ~ "C. freundii",
+    print_name == "citrobacter koseri"                            ~ "C. koseri",
+    print_name == "enterobacter aerogenes"                        ~ "E. aerogenes",
+    print_name == "enterobacter cloacae"                          ~ "Enterobacter species",
+    print_name == "escherichia coli"                              ~ "E. coli",
+    print_name == "klebsiella oxytoca"                            ~ "K. oxytoca",
+    print_name == "klebsiella pneumoniae"                         ~ "K. pneumoniae",
+    print_name == "klebsiella variicola"                          ~ "Klebsiella species",
+    print_name == "morganella morganii"                           ~ "M. morganii",
+    print_name == "proteus mirabilis"                             ~ "P. mirabilis",
+    print_name == "proteus vulgaris"                              ~ "drop",
+    print_name == "providencia rettgeri"                          ~ "drop",
+    print_name == "providencia stuartii"                          ~ "drop",
+    print_name == "pseudomonas aeruginosa"                        ~ "P. aeruginosa",
+    print_name == "pseudomonas species"                           ~ "Pseudomonas species",
+    print_name == "serratia marcescens"                           ~ "drop",
+    TRUE ~ print_name
+  )) %>%
+  filter(print_name != "drop")
+
+df1 <- df1 %>%
+  mutate(mdro_25p = case_when(
+    score >= quantile(score, 0.75) ~ 1,
+    TRUE                           ~ 0
+  )) %>%
+  mutate(mdro_bjc1 = case_when(
+    cefepime == 1 | ceftazidime == 1 ~ 1,
+    TRUE                             ~ 0
+  )) %>%
+  mutate(mdro_bjc2 = case_when(
+    meropenem == 1 | imipenem == 1 ~ 1,
+    TRUE                           ~ 0
+  )) %>%
+  mutate(mdro_bjc3 = case_when(
+    ciprofloxacin == 1 | levofloxacin == 1 ~ 1,
+    TRUE                                   ~ 0
+  )) %>%
+  mutate(mdro_bjc4 = case_when(
+    piperacillin_tazobactam == 1 ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro_bjc = case_when(
+    mdro_bjc1 + mdro_bjc2 + mdro_bjc3 + mdro_bjc4 >= 3 ~ 1,
+    TRUE                                               ~ 0
+  )) %>%
+  mutate(mdro = case_when(
+    mdro_25p == 0 & mdro_bjc == 0 ~ 1,
+    mdro_25p == 1 & mdro_bjc == 0 ~ 2,
+    mdro_25p == 1 & mdro_bjc == 1 ~ 3
+  )) %>%
+  select(culture_id, print_name, score, mdro_25p, mdro_bjc, mdro) %>%
+  distinct() %>%
+  select(-culture_id)
+
+df2 <- df1 %>%
+  mutate(print_name = factor(print_name, 
+                                levels = c("A. calcoaceticus-baumannii complex", "Achromobacter species",
+                                           "C. freundii", "C. koseri", "E. aerogenes", "Enterobacter species",
+                                           "E. coli", "K. oxytoca", "K. pneumoniae", "Klebsiella species",
+                                           "M. morganii", "P. aeruginosa", "Pseudomonas species",
+                                           "P. mirabilis")))
+
+my.labels = c("*P. mirabilis*", "*Pseudomonas* species*", "*P. aeruginosa*", "*M. morganii*",
+              "*Klebsiella* species*", "*K. pneumoniae*", "*K. oxytoca*",
+              "*E. coli*", "*Enterobacter* species*", "*E. aerogenes*", "*C. koseri*",
+              "*C. freundii*", "*Achromobacter* species*", "*A. calcoaceticus-baumannii* complex")
+```
+
+# Figure 3
+```{r}
+library(ggtext)
+
+# set levels of MDRO so colors indicate green = susceptible to both, blue = susceptible to one, red = susceptible to both
+df2 <- df2 %>%
+  mutate(mdro = factor(mdro, levels = c("3", "1", "2")))
+
+ggplot(df2, aes(x = score, y = print_name)) +
+  geom_jitter(aes(color = factor(mdro)), size = 0.75) +
+  geom_boxplot(lwd = 0.75, outlier.size = 0.75, outlier.color = NA, alpha = 0) +
+  theme_bw(base_size = 14) +
+  scale_y_discrete(limits = rev, labels = my.labels) +
+  scale_x_continuous(breaks = seq(0, 10, by = 1)) +
+  xlab("Antibiotic Resistance Index") +
+  theme(axis.text.y = element_markdown()) +
+  theme(legend.position = "none") +
+  ylab(NULL)
+
+ggsave(
+  paste0("figs/figure3_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 11, height = 8.5, units = "in",
+  path   = here()
+)
+```
+
+# Supplemental Figure 2
+```{r}
+df1 <- read_csv(here("mice output/mice.csv"))
+resistance_scores <- read_xlsx(here("mice output/scores_mice.xlsx"))
+
+df1 <- df1 %>%
+  left_join(resistance_scores) %>%
+  group_by(culture_id, print_name) %>%
+  mutate(score = mean(score)) %>%
+  dplyr::slice(1) %>%
+  ungroup() %>%
+  distinct()
+
+df1 <- df1 %>%
+  # find 75th percentile of scores from all hospitals
+  mutate(all_hosp_75p = quantile(score, 0.75)) %>%
+  # for each hospital, determine if hospital's 75th percentile is greater than all hospitals
+  group_by(hospital_id) %>%
+  mutate(hospital_75p = quantile(score, 0.75)) %>%
+  ungroup() %>%
+  mutate(mdro_1 = case_when(
+    (score >= all_hosp_75p) & (score >= hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro_2 = case_when(
+    (score >= all_hosp_75p) | (score >= hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro_3 = case_when(
+    (score < all_hosp_75p) & (score < hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro = case_when(
+    mdro_1 == 1 ~ 3,
+    mdro_2 == 1 ~ 2,
+    mdro_3 == 1 ~ 1
+  )) %>%
+  select(hospital_id, culture_id, print_name, score, mdro, hospital_75p, all_hosp_75p) %>%
+  distinct()
+
+df2 <- read_csv(here("mice output/mice.csv"))
+resistance_scores <- read_xlsx(here("mice output/scores_mice.xlsx"))
+
+# flag whether microbe is MDRO
+df2 <- df2 %>%
+  left_join(resistance_scores) %>%
+  group_by(culture_id, print_name) %>%
+  mutate(score = mean(score)) %>%
+  dplyr::slice(1) %>%
+  ungroup() %>%
+  distinct() %>%
+  mutate(hospital_name = "All Hospitals") %>%
+  mutate(all_hosp_75p = 3.806173) %>%
+  mutate(hospital_75p = 3.806173) %>%
+  mutate(mdro_1 = case_when(
+    # MDRO via both definitions
+    (score >= all_hosp_75p) & (score >= hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro_2 = case_when(
+    # MDRO via one definition
+    (score >= all_hosp_75p) | (score >= hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro_3 = case_when(
+    # not MDRO
+    (score < all_hosp_75p) & (score < hospital_75p) ~ 1,
+    TRUE ~ 0
+  )) %>%
+  mutate(mdro = case_when(
+    mdro_1 == 1 ~ 3,
+    mdro_2 == 1 ~ 2,
+    mdro_3 == 1 ~ 1
+  ))
+
+df1 <- df1 %>%
+  bind_rows(df2)
+
+library(ggtext)
+
+df1 <- df1 %>%
+  mutate(hospital_name = factor(hospital_name, levels = c("All Hospitals", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")))
+
+ggplot(df1, aes(x = score, y = factor(hospital_name))) +
+  geom_jitter(data = subset(df1, mdro == 3), aes(color = "#00BA38"), size = 0.75, shape = 19) +
+  geom_jitter(data = subset(df1, mdro == 1), aes(color = "#619CFF"), size = 0.75, shape = 19) +
+  geom_vline(xintercept = 3.806173, linewidth = 1, color = "red") +
+  geom_boxplot(lwd = 0.5, outlier.size = 0.75, outlier.color = NA, alpha = 0) +
+  geom_jitter(data = subset(df1, mdro == 2), aes(color = "#F8766D"), size = 3.0, shape = 18) +
+  theme_bw(base_size = 14) +
+  scale_y_discrete(limits = rev) +
+  scale_x_continuous(breaks = seq(0, 11, by = 1)) +
+  xlab("Antibiotic Resistance Index") +
+  theme(legend.position = "none") +
+  ylab("Hospital")
+
+ggsave(
+  paste0("figs/suppfigure2_", Sys.Date(), ".tiff"), 
+  device = "tiff", 
+  width  = 11, height = 8.5, units = "in",
+  path   = here()
+)
+```

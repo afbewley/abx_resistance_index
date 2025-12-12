@@ -1,0 +1,2149 @@
+---
+title: "ARI code 02 - MICE by species"
+output: html_document
+author: "Alice Bewley"
+---
+
+```{r}
+library(tidyverse)
+library(tidytable)
+library(data.table)
+library(janitor)
+library(dplyr)
+library(skimr)
+library(tidylog)
+library(readxl)
+library(writexl)
+library(lubridate)
+library(Hmisc)
+library(magrittr)
+library(viridis)
+library(forcats)
+library(mice)
+library(tableone)
+library(jomo)
+```
+
+Find comorbidities
+```{r}
+comorb <- read_csv(here("data/cohort3_comorbidities.csv")) %>%
+  janitor::clean_names()
+
+comorb <- comorb %>%
+  mutate(
+    comorb_bacterial_agents = case_when(
+      # other specified bacterial agents as the cause of diseases classified to other chapters
+      str_detect(icdx_diagnosis_code, "B96.") ~ 1,
+      TRUE ~ 0
+    ),
+    comorb_bacterial_pna = case_when(
+      # bacterial pneumonia
+      str_detect(icdx_diagnosis_code, "J15.") ~ 1,
+      TRUE ~ 0
+    ),
+    comorb_resistance = case_when(
+      # resistance to antimicrobial drugs
+      str_detect(icdx_diagnosis_code, "Z16.") ~ 1,
+      TRUE ~ 0
+    ),
+    comorb_sepsis = case_when(
+      # other sepsis
+      str_detect(icdx_diagnosis_code, "A41.") ~ 1,
+      TRUE ~ 0
+    ),
+    comorb_uti = case_when(
+      # urinary tract infection, site not specified
+      str_detect(icdx_diagnosis_code, "N39.") ~ 1,
+      TRUE ~ 0
+    )
+  ) %>%
+  rename(patient_id = person_id) %>%
+  group_by(patient_id) %>%
+  mutate(
+    comorb_bacterial_agents = max(comorb_bacterial_agents),
+    comorb_bacterial_pna = max(comorb_bacterial_pna),
+    comorb_resistance = max(comorb_resistance),
+    comorb_sepsis = max(comorb_sepsis),
+    comorb_uti = max(comorb_uti)
+  ) %>%
+  distinct()
+
+comorb <- comorb %>%
+  select(
+    patient_id,
+    comorb_bacterial_agents,
+    comorb_bacterial_pna,
+    comorb_resistance,
+    comorb_sepsis,
+    comorb_uti
+  ) %>%
+  ungroup() %>%
+  group_by(patient_id) %>%
+  dplyr::slice(1) %>%
+  distinct()
+
+n_distinct(comorb$patient_id)
+```
+
+Load data to make shock and intubation variables
+```{r}
+pressors <- read_csv(here("data/cohort3_vasopressors.csv")) %>%
+  janitor::clean_names()
+
+pressors <- pressors %>%
+  select(admission_id = visit_occurrence_id, pressor_dttm = order_start_date) %>%
+  distinct()
+
+procedures <- read_csv(here("data/cohort3_procedures.csv")) %>%
+  janitor::clean_names()
+
+procedures <- procedures %>%
+  select(admission_id = visit_occurrence_id, vent_dttm = procedure_date) %>%
+  distinct()
+```
+
+
+Load data
+```{r load data}
+df <- read_csv(here("output/cultures_intrinsic_extrapolated.csv")) %>%
+  janitor::clean_names()
+
+df <- df %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole)
+  ) %>%
+  select(patient_id,
+         admission_id,
+         culture_id,
+         hospital_id,
+         collection_date,
+         specimen,
+         age,
+         race,
+         gender,
+         print_name,
+         ceftriaxone,
+         ceftazidime,
+         ampicillin,
+         ampicillin_sulbactam,
+         cefazolin,
+         piperacillin_tazobactam,
+         levofloxacin,
+         ciprofloxacin,
+         amikacin,
+         imipenem,
+         aztreonam,
+         gentamicin,
+         meropenem,
+         cefepime,
+         trimethoprim_sulfamethoxazole) %>%
+  distinct()
+```
+
+Join resistance results with comorbidities, shock, intubation
+```{r}
+df <- df %>%
+  mutate(admission_id = as.numeric(admission_id)) %>%
+  left_join(comorb) %>%
+  # if patient is missing comorbidity information, they didn't have that comorbidity
+  mutate(
+    comorb_bacterial_agents = case_when(
+      is.na(comorb_bacterial_agents) ~ 0,
+      TRUE ~ comorb_bacterial_agents
+    ),
+    comorb_bacterial_pna = case_when(
+      is.na(comorb_bacterial_pna) ~ 0,
+      TRUE ~ comorb_bacterial_pna
+    ),
+    comorb_resistance = case_when(
+      is.na(comorb_resistance) ~ 0,
+      TRUE ~ comorb_resistance
+    ),
+    comorb_sepsis = case_when(
+      is.na(comorb_sepsis) ~ 0,
+      TRUE ~ comorb_sepsis
+    ),
+    comorb_uti = case_when(
+      is.na(comorb_uti) ~ 0,
+      TRUE ~ comorb_uti
+    )
+  ) %>%
+  distinct()
+
+df <- df %>%
+  mutate(
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+         comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+         comorb_resistance = as.factor(comorb_resistance),
+         comorb_sepsis = as.factor(comorb_sepsis),
+         comorb_uti = as.factor(comorb_uti),
+         patient_id = as.factor(patient_id),
+         hospital_id = as.factor(hospital_id)
+    )
+
+# make shock variable
+df <- df %>%
+  left_join(pressors, by = "admission_id") %>%
+  mutate(time_diff = as.numeric(difftime(pressor_dttm, collection_date), units = "hours")) %>%
+  mutate(shock = case_when(
+    time_diff >= 0 & time_diff <= 24 ~ 1,
+    TRUE ~ 0
+  )) %>%
+  group_by(admission_id) %>%
+  mutate(shock = max(shock)) %>%
+  ungroup() %>%
+  select(-time_diff) %>%
+  distinct()
+
+# make intubation variable
+df <- df %>%
+  left_join(procedures, by = "admission_id") %>%
+  mutate(time_diff = as.numeric(difftime(vent_dttm, collection_date), units = "hours")) %>%
+  mutate(intubation = case_when(
+    time_diff >= -24 & time_diff <= 24 ~ 1,
+    TRUE ~ 0
+  )) %>%
+  group_by(admission_id) %>%
+  mutate(intubation = max(intubation)) %>%
+  ungroup() %>%
+  select(-time_diff, -vent_dttm, -pressor_dttm) %>%
+  distinct()
+```
+
+Collapse specimens into 4 groups
+```{r}
+df <- df %>%
+  mutate(specimen = case_when(
+    specimen == "URINE"                      ~ "urine",
+    specimen == "BLOOD"                      ~ "blood",
+    specimen == "TRACHEAL ASPIRATE"          ~ "respiratory",
+    specimen == "WOUND"                      ~ "other",
+    specimen == "SPUTUM"                     ~ "respiratory",
+    specimen == "URINE, BLADDER"             ~ "urine",
+    specimen == "URINE, INDWELLING CATHETER" ~ "urine",
+    specimen == "TISSUE"                     ~ "other",
+    specimen == "URINE, CLEAN VOIDED"        ~ "urine",
+    specimen == "BRONCHOALVEOLAR LAVAGE"     ~ "respiratory",
+    specimen == "ABSCESS"                    ~ "other",
+    specimen == "URINE, IN AND OUT CATHETER" ~ "urine",
+    specimen == "ASPIRATE"                   ~ "other",
+    specimen == "BRONCHIAL WASHING"          ~ "respiratory",
+    specimen == "PERITONEAL FLUID"           ~ "other",
+    specimen == "URINE, CATHETERIZED"        ~ "urine",
+    specimen == "BONE"                       ~ "other",
+    specimen == "SPUTUM, INDUCED"            ~ "respiratory",
+    specimen == "RESPIRATORY"                ~ "respiratory",
+    specimen == "ABDOMINAL FLUID"            ~ "other",
+    specimen == "URINE, KIDNEY ASPIRATE"     ~ "urine",
+    specimen == "DRAINAGE"                   ~ "other",
+    specimen == "PLEURAL FLUID"              ~ "other",
+    specimen == "BILE"                       ~ "other",
+    specimen == "FLUID"                      ~ "other",
+    specimen == "SWAB, SURFACE"              ~ "other",
+    specimen == "URINE, NEPHROSTOMY TUBE"    ~ "other",
+    specimen == "SWAB, DEEP"                 ~ "other",
+    specimen == "HARDWARE"                   ~ "other",
+    specimen == "ULCER"                      ~ "other",
+    specimen == "URINE, CYSTOSCOPIC"         ~ "urine",
+    specimen == "URINE, SUPRAPUBIC CATHETER" ~ "urine",
+    specimen == "SURGICAL"                   ~ "other",
+    specimen == "STONES (CALCULI)"           ~ "urine",
+    specimen == "PARACENTESIS FLUID"         ~ "other",
+    specimen == "PERITONEAL DIALYSIS FLUID"  ~ "other",
+    specimen == "ASCITES FLUID"              ~ "other",
+    specimen == "URINE, ILEAL LOOP"          ~ "urine",
+    specimen == "BIOPSY"                     ~ "other",
+    specimen == "CEREBROSPINAL FLUID"        ~ "other",
+    specimen == "SYNOVIAL FLUID"             ~ "other",
+    specimen == "THORACENTESIS FLUID"        ~ "other",
+    specimen == "ORGANISM"                   ~ "other",
+    specimen == "SWAB"                       ~ "other",
+    specimen == "AIRWAY RECIPIENT"           ~ "respiratory",
+    specimen == "CYST"                       ~ "other",
+    specimen == "URINE, SUPRAPUBIC ASPIRATE" ~ "urine",
+    specimen == "LESION"                     ~ "other",
+    specimen == "OCULAR FLUID"               ~ "other",
+    specimen == "BLOOD, PERIPHERAL"          ~ "blood",
+    specimen == "PERICARDIAL FLUID"          ~ "other",
+    specimen == "WOUND DEEP"                 ~ "other",
+    specimen == "VALVE"                      ~ "blood",
+    specimen == "CORNEA"                     ~ "other",
+    specimen == "URINE, PEDIBAG"             ~ "urine",
+    specimen == "JOINT FLUID"                ~ "other",
+    specimen == "ENDOMETRIUM"                ~ "other",
+    specimen == "PLACENTA"                   ~ "other",
+    specimen == "EXUDATE"                    ~ "other",
+    specimen == "SBE BLOOD"                  ~ "blood",
+    specimen == "CULTURETTE SWAB"            ~ "other",
+    specimen == "PROSTHETIC"                 ~ "other",
+    TRUE                                     ~ specimen
+  )) %>%
+  mutate(specimen = as.factor(specimen))
+
+# make sure collapsing specimens worked
+table(df$specimen)
+
+df <- df %>%
+  mutate(
+    shock = as.factor(shock),
+    intubation = as.factor(intubation)
+  )
+
+df %>% write_csv(here(paste0("output/data_for_mice_", Sys.Date(), ".csv")))
+```
+
+MICE - achromobacter species
+```{r mice achromobacter species}
+df_achromobacter <- df %>%
+  filter(print_name == "achromobacter species") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_achromobacter <- df_achromobacter %>%
+  mutate(
+    piperacillin_tazobactam = 0,
+    aztreonam = 1
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    hospital_id = as.factor(hospital_id),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen)
+  )
+
+# start imputation process
+imp0 <- mice(df_achromobacter, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# we will not impute ampicillin, ampicillin-sulbactam, cefazolin
+
+# change method to blank for antibiotics we don't want to impute
+meth[c("ampicillin", "ampicillin_sulbactam", "cefazolin")] <- ""
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam", "levofloxacin", "ciprofloxacin",
+         "amikacin", "imipenem", "aztreonam", "gentamicin", "meropenem", "cefepime",
+         "trimethoprim_sulfamethoxazole")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "gender",
+       "race", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftazidime", "piperacillin_tazobactam", "levofloxacin", "ciprofloxacin",
+         "amikacin", "imipenem", "aztreonam", "gentamicin", "meropenem", "cefepime",
+         "trimethoprim_sulfamethoxazole")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to use these 4 antibiotics to predict other antibiotics
+pred[, c("ceftriaxone", "ampicillin", "ampicillin_sulbactam", "cefazolin")] <- 0
+# don't want to predict these 4 antibiotics
+pred[c("ceftriaxone", "ampicillin", "ampicillin_sulbactam", "cefazolin"), ] <- 0
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_achromobacter,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20) # 20 imputations
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_achromobacter_mice.csv"))
+
+mice = vector("list", length = 17) # 17 species
+mice[[1]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - alcaligenes faecalis
+```{r mice alcaligenes faecalis}
+df_alcaligenes <- df %>%
+  filter(print_name == "alcaligenes faecalis") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_alcaligenes <- df_alcaligenes %>%
+  mutate(
+    ceftriaxone = 0,
+    ceftazidime = 0,
+    piperacillin_tazobactam = 0,
+    amikacin = 0,
+    meropenem = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+imp0 <- mice(df_alcaligenes, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# we will not impute aztreonam, imipenem, ampicillin, ampicillin-sulbactam, cefazolin
+
+# change method to blank for antibiotics we don't want to impute
+meth[c("aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- ""
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to use these antibiotics to predict other antibiotics
+pred[, c("aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 0
+# don't want to predict these 4 antibiotics
+pred[c("aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin"), ] <- 0
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_alcaligenes,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_alcaligenes_mice.csv"))
+mice[[2]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - acinetobacter calcoaceticus-baumannii complex
+```{r mice acinetobacter calcoaceticus-baumannii complex}
+df_acinetobacter_complex <- df %>%
+  filter(print_name == "acinetobacter calcoaceticus-baumannii complex") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct() %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_acinetobacter_complex, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute all antibiotics
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_acinetobacter_complex,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_acinetobacter_complex_mice.csv"))
+
+mice[[3]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - acinetobacter species
+```{r mice acinetobacter species}
+df_acinetobacter_species <- df %>%
+  filter(print_name == "acinetobacter species") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_acinetobacter_species <- df_acinetobacter_species %>%
+  mutate(
+    amikacin = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_acinetobacter_species, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will not impute amikacin
+
+# change method to blank for antibiotics we don't want to impute
+meth[c("amikacin")] <- ""
+# change method of all other antibiotics to "logreg"
+meth[c("aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam", "cefazolin",
+       "ceftriaxone", "ceftazidime", "levofloxacin", "piperacillin_tazobactam",
+         "levofloxacin", "ciprofloxacin", "gentamicin", "meropenem", "cefepime",
+         "trimethoprim_sulfamethoxazole")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_acinetobacter_species,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_acinetobacter_species_mice.csv"))
+
+mice[[4]] <- dplyr::bind_rows(datalist)
+```
+
+MICE- citrobacter freundii
+```{r mice citrobacter freundii}
+df_citrobacter_freundii <- df %>%
+  filter(print_name == "citrobacter freundii") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_citrobacter_freundii <- df_citrobacter_freundii %>%
+  mutate(
+    amikacin = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_citrobacter_freundii, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute all antibiotics
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_citrobacter_freundii,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_citrobacter_freundii_mice.csv"))
+
+mice[[5]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - citrobacter koseri
+```{r mice citrobacter koseri}
+df_citrobacter_koseri <- df %>%
+  filter(print_name == "citrobacter koseri") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_citrobacter_koseri <- df_citrobacter_koseri %>%
+  mutate(
+    amikacin = 0,
+    ampicillin = 1
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_citrobacter_koseri, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin_sulbactam",
+       "cefazolin", "ampicillin", "amikacin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin_sulbactam",
+       "cefazolin", "ampicillin", "amikacin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "gender", "race", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_citrobacter_koseri,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_citrobacter_koseri_mice.csv"))
+
+mice[[6]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - enterobacter species
+```{r mice enterobacter species}
+df_enterobacter <- df %>%
+  filter(str_detect(print_name, "enterobacter")) %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_enterobacter <- df_enterobacter %>%
+  mutate(
+    amikacin = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_enterobacter, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_enterobacter,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_enterobacter_mice.csv"))
+
+mice[[7]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - escherichia coli
+```{r mice escherichia coli}
+df_escherichia_coli <- df %>%
+  filter(print_name == "escherichia coli") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct() %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_escherichia_coli, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_escherichia_coli,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_escherichia_coli_mice.csv"))
+
+mice[[8]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - klebsiella species
+```{r mice klebsiella species}
+df_klebsiella_species <- df %>%
+  filter(str_detect(print_name, "klebsiella")) %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct() %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_klebsiella_species, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race", "gender",
+       "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_klebsiella_species,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 123456
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_klebsiella_species_mice.csv"))
+
+mice[[9]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - morganella morganii
+```{r morganella morganii}
+df_morganella <- df %>%
+  filter(print_name == "morganella morganii") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# determinsitic rules
+df_morganella <- df_morganella %>%
+  rowwise() %>%
+  mutate(
+    meropenem = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_morganella, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# we will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti",
+       "age", "race", "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_morganella,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_morganella_mice.csv"))
+
+mice[[10]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - proteus mirabilis
+```{r mice proteus mirabilis}
+df_proteus_mirabilis <- df %>%
+  filter(print_name == "proteus mirabilis") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_proteus_mirabilis <- df_proteus_mirabilis %>%
+  mutate(
+    meropenem = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_proteus_mirabilis, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# we will impute all
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_proteus_mirabilis,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_proteus_mirabilis_mice.csv"))
+
+mice[[11]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - proteus vulgaris
+```{r mice proteus vulgaris}
+df_proteus_vulgaris <- df %>%
+  filter(print_name == "proteus vulgaris") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_proteus_vulgaris <- df_proteus_vulgaris %>%
+  mutate(
+    ceftazidime = 0,
+    piperacillin_tazobactam = 0,
+    amikacin = 0,
+    aztreonam = 0,
+    meropenem = 0,
+    cefepime = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# # start imputation process
+imp0 <- mice(df_proteus_vulgaris, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# we will impute all
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_proteus_vulgaris,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_proteus_vulgaris_mice.csv"))
+
+mice[[12]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - providencia rettgeri
+```{r mice providencia rettgeri}
+df_providencia_rettgeri <- df %>%
+  filter(print_name == "providencia rettgeri") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_providencia_rettgeri <- df_providencia_rettgeri %>%
+  mutate(
+    piperacillin_tazobactam = 0,
+    amikacin = 0,
+    aztreonam = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_providencia_rettgeri, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute all but imipenem
+
+meth[c("imipenem")] <- ""
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+pred[, c("imipenem")] <- 0
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("imipenem"), ] <- 0
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_providencia_rettgeri,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_providencia_rettgeri_mice.csv"))
+
+mice[[13]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - providencia stuartii
+```{r mice providencia stuartii}
+df_providencia_stuartii <- df %>%
+  filter(print_name == "providencia stuartii") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_providencia_stuartii <- df_providencia_stuartii %>%
+  mutate(
+    piperacillin_tazobactam = 0,
+    amikacin = 0,
+    aztreonam = 0,
+    meropenem = 0,
+    cefepime = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_providencia_stuartii, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_providencia_stuartii,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_providencia_stuartii_mice.csv"))
+
+mice[[14]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - pseudomonas aeruginosa
+```{r mice pseudomonas aeruginosa}
+df_pseudomonas_aeruginosa <- df %>%
+  filter(print_name == "pseudomonas aeruginosa") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct() %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_pseudomonas_aeruginosa, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute all antibiotics
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_pseudomonas_aeruginosa,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_pseudomonas_aeruginosa_mice.csv"))
+
+mice[[15]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - pseudomonas species
+```{r pseudomonas species}
+df_pseudomonas_species <- df %>%
+  filter(print_name == "pseudomonas species") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct()
+
+# deterministic rules
+df_pseudomonas_species <- df_pseudomonas_species %>%
+  mutate(
+    levofloxacin = 0,
+    amikacin = 0
+  ) %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_pseudomonas_species, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_pseudomonas_species,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_pseudomonas_species_mice.csv"))
+
+mice[[16]] <- dplyr::bind_rows(datalist)
+```
+
+MICE - serratia marcescens
+```{r mice serratia marcescens}
+df_serratia_marcescens <- df %>%
+  filter(print_name == "serratia marcescens") %>%
+  mutate(patient_id = as.integer(patient_id)) %>%
+  distinct() %>%
+  mutate(
+    ceftriaxone = as.factor(ceftriaxone),
+    ceftazidime = as.factor(ceftazidime),
+    ampicillin = as.factor(ampicillin),
+    ampicillin_sulbactam = as.factor(ampicillin_sulbactam),
+    cefazolin = as.factor(cefazolin),
+    piperacillin_tazobactam = as.factor(piperacillin_tazobactam),
+    levofloxacin = as.factor(levofloxacin),
+    ciprofloxacin = as.factor(ciprofloxacin),
+    amikacin = as.factor(amikacin),
+    imipenem = as.factor(imipenem),
+    aztreonam = as.factor(aztreonam),
+    gentamicin = as.factor(gentamicin),
+    meropenem = as.factor(meropenem),
+    cefepime = as.factor(cefepime),
+    trimethoprim_sulfamethoxazole = as.factor(trimethoprim_sulfamethoxazole),
+    race = as.factor(race),
+    gender = as.factor(gender),
+    shock = as.factor(shock),
+    intubation = as.factor(intubation),
+    comorb_bacterial_agents = as.factor(comorb_bacterial_agents),
+    comorb_bacterial_pna = as.factor(comorb_bacterial_pna),
+    comorb_resistance = as.factor(comorb_resistance),
+    comorb_sepsis = as.factor(comorb_sepsis),
+    comorb_uti = as.factor(comorb_uti),
+    specimen = as.factor(specimen),
+    hospital_id = as.factor(hospital_id)
+  )
+
+# start imputation process
+imp0 <- mice(df_serratia_marcescens, maxit = 0)
+pred <- imp0$predictorMatrix
+meth <- imp0$method
+
+# will impute every antibiotic
+
+# change method of all other antibiotics to "logreg"
+meth[c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- "logreg"
+# want to use these to impute other variables, but don't want to impute them
+meth[c("patient_id", "specimen", "comorb_bacterial_agents", "comorb_bacterial_pna",
+       "comorb_resistance", "comorb_sepsis", "comorb_uti", "age", "race",
+       "gender", "shock", "intubation", "hospital_id")] <- ""
+
+# update prediction matrix
+# want to use all remaining antibiotics to predict
+pred[, c("ceftriaxone", "ceftazidime", "piperacillin_tazobactam",
+       "levofloxacin", "ciprofloxacin", "amikacin", "gentamicin",
+       "meropenem", "cefepime", "trimethoprim_sulfamethoxazole",
+       "aztreonam", "imipenem", "ampicillin", "ampicillin_sulbactam",
+       "cefazolin")] <- 1
+pred[, c("specimen", "comorb_bacterial_agents",
+         "comorb_bacterial_pna", "comorb_resistance", "comorb_sepsis",
+         "comorb_uti", "age", "race", "gender", "shock", "intubation",
+         "hospital_id")] <- 1
+pred[, c("patient_id")] <- 1
+# don't want to predict these
+pred[c("admission_id", "culture_id", "print_name", "collection_date", "hospital_id"), ] <- 0
+# don't want to use these to impute
+pred[, c("admission_id", "culture_id", "print_name", "collection_date")] <- 0
+# make diagonal 0
+diag(pred) <- 0
+
+imp <- mice(
+  df_serratia_marcescens,
+  m = 20,
+  maxit = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 12345
+)
+
+imp$method
+pred_used <- imp$predictorMatrix
+imp$loggedEvents
+
+tmp <- complete(imp, 1)
+datalist = vector("list", length = 20)
+for (i in 1:20) {
+  tmp <- complete(imp, i)
+  tmp$i <- i
+  datalist[[i]] <- tmp
+}
+
+dplyr::bind_rows(datalist) %>%
+  write_csv(here("mice output/df_serratia_marcescens_mice.csv"))
+
+mice[[17]] <- dplyr::bind_rows(datalist)
+```
+
+Combine all mice outputs together
+```{r}
+df_achromobacter_mice <- read_csv(here("mice output/df_achromobacter_mice.csv"))
+df_alcaligenes_mice <- read_csv(here("mice output/df_alcaligenes_mice.csv"))
+df_acinetobacter_complex_mice <- read_csv(here("mice output/df_acinetobacter_complex_mice.csv"))
+df_acinetobacter_species_mice <- read_csv(here("mice output/df_acinetobacter_species_mice.csv"))
+df_citrobacter_freundii_mice <- read_csv(here("mice output/df_citrobacter_freundii_mice.csv"))
+df_citrobacter_koseri_mice <- read_csv(here("mice output/df_citrobacter_koseri_mice.csv"))
+df_enterobacter_mice <- read_csv(here("mice output/df_enterobacter_mice.csv"))
+df_escherichia_coli_mice <- read_csv(here("mice output/df_escherichia_coli_mice.csv"))
+df_klebsiella_species_mice <- read_csv(here("mice output/df_klebsiella_species_mice.csv"))
+df_morganella_mice <- read_csv(here("mice output/df_morganella_mice.csv"))
+df_proteus_mirabilis_mice <- read_csv(here("mice output/df_proteus_mirabilis_mice.csv"))
+df_proteus_vulgaris_mice <- read_csv(here("mice output/df_proteus_vulgaris_mice.csv"))
+df_providencia_rettgeri_mice <- read_csv(here("mice output/df_providencia_rettgeri_mice.csv"))
+df_providencia_stuartii_mice <- read_csv(here("mice output/df_providencia_stuartii_mice.csv"))
+df_pseudomonas_aeruginosa_mice <- read_csv(here("mice output/df_pseudomonas_aeruginosa_mice.csv"))
+df_pseudomonas_species_mice <- read_csv(here("mice output/df_pseudomonas_species_mice.csv"))
+df_serratia_marcescens_mice <- read_csv(here("mice output/df_serratia_marcescens_mice.csv"))
+
+df_mice <- bind_rows(
+  df_achromobacter_mice,
+  df_alcaligenes_mice,
+  df_acinetobacter_complex_mice,
+  df_acinetobacter_species_mice,
+  df_citrobacter_freundii_mice,
+  df_citrobacter_koseri_mice,
+  df_enterobacter_mice,
+  df_escherichia_coli_mice,
+  df_klebsiella_species_mice,
+  df_morganella_mice,
+  df_proteus_mirabilis_mice,
+  df_proteus_vulgaris_mice,
+  df_providencia_rettgeri_mice,
+  df_providencia_stuartii_mice,
+  df_pseudomonas_aeruginosa_mice,
+  df_pseudomonas_species_mice,
+  df_serratia_marcescens_mice
+)
+
+rm(df_achromobacter_mice,
+  df_alcaligenes_mice,
+  df_acinetobacter_complex_mice,
+  df_acinetobacter_species_mice,
+  df_citrobacter_freundii_mice,
+  df_citrobacter_koseri_mice,
+  df_enterobacter_mice,
+  df_escherichia_coli_mice,
+  df_klebsiella_species_mice,
+  df_morganella_mice,
+  df_proteus_mirabilis_mice,
+  df_proteus_vulgaris_mice,
+  df_providencia_rettgeri_mice,
+  df_providencia_stuartii_mice,
+  df_pseudomonas_aeruginosa_mice,
+  df_pseudomonas_species_mice,
+  df_serratia_marcescens_mice)
+
+df_mice %>% write_csv(here(paste0("mice output/mice_", Sys.Date(), ".csv")))
+```

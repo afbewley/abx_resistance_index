@@ -1,0 +1,230 @@
+---
+title: "ARI code 01 - clean GNB cultures"
+output: html_document
+author: Alice Bewley
+---
+
+```{r, echo = FALSE}
+library(tidyverse)
+library(tidytable)
+library(data.table)
+library(janitor)
+library(dplyr)
+library(skimr)
+library(tidylog)
+library(readxl)
+library(writexl)
+library(lubridate)
+```
+
+Read data
+```{r}
+gnb_names <- read_excel(here("data/gnb.xlsx")) %>%
+  janitor::clean_names()
+
+cultures <- read_csv(here("data/cohort3_cultures_w_sensitivities.csv")) %>%
+  janitor::clean_names()
+
+demog <- read_csv(here("data/cohort3_demographics.csv"))
+
+n_distinct(demog$person_id)
+n_distinct(cultures$person_id)
+```
+
+
+Program purpose:
+
+If difference between 2 cultures from same patient that grew same microbe is less than 5 days,
+keep the culture_id that had the complete susceptibility information
+Otherwise, keep culture_id if time difference >= 5 days
+
+
+```{r}
+# make sure dates of culture collection are between 2018-2023
+cultures <- cultures %>%
+  mutate(order_year = year(collection_date)) %>%
+  filter(order_year %in% c(2018:2023))
+
+# drop rows where no or unknown microbe was grown
+cultures <- cultures %>%
+  mutate(print_name = tolower(print_name)) %>%
+  filter(print_name != "no growth") %>%
+  filter(print_name != "negative") %>%
+  filter(print_name != "uninteresting concept") %>%
+  filter(print_name != "normal flora") %>%
+  filter(print_name != "unidentified organism") %>%
+  filter(!str_detect(print_name, "negative for"))
+
+cultures <- cultures %>%
+  rename(culture_id = accession_no,
+         patient_id = person_id,
+         admission_id = visit_occurrence_id)
+  
+
+# for each culture_id and microbe, count how many antibiotics it was tested against
+cultures <- cultures %>%
+  group_by(culture_id, print_name) %>%
+  mutate(number_abx = dplyr::n())
+
+summary(cultures$number_abx)
+```
+
+
+```{r}
+# how many culture_id - print_name pairs are in complete dataset, before subsetting for <5 days
+n_distinct(cultures$culture_id)
+n_distinct(cultures$print_name)
+
+# calculate # unique pairs
+n_distinct(cultures$culture_id, cultures$print_name)
+```
+
+Select only gram-negative bacteria
+```{r}
+gnb_names <- gnb_names %>%
+  select(print_name) %>%
+  # change all bacteria names to all lowercase
+  mutate(print_name = tolower(print_name))
+
+cultures <- cultures %>%
+  ungroup() %>%
+  mutate(print_name = case_when(
+    print_name == "acinetobacter baumannii complex" ~ "acinetobacter baumannii",
+    print_name == "acinetobacter calcoaceticus-baumannii complex" ~ "acinetobacter calcoaceticus-acinetobacter baumanii complex",
+    print_name == "citrobacter freundii complex" ~ "citrobacter freundii",
+    print_name == "enterobacter cloacae complex" ~ "enterobacter cloacae",
+    print_name == "escherichia coli serogroup o157:h7" ~ "escherichia coli",
+    print_name == "escherichia coli serotype o157" ~ "escherichia coli",
+    print_name == "gram negative bacilli" ~ "gram-negative bacillus",
+    print_name == "gram negative bacilli, oxidase positive" ~ "gram-negative bacilli, oxidase-positive",
+    print_name == "growth indicates upper respiratory flora." ~ "flora; normal upper respiratory flora isolated",
+    print_name == "mixed gastrointestinal tract microorganisms." ~ "mixed microorganisms, gastrointetinal tract",
+    print_name == "mixed genitourinary tract microorganisms." ~ "mixed microorganisms, genitourinary tract",
+    print_name == "mixed upper respiratory tract microorganisms." ~ "mixed microorganisms, upper respiratory tract",
+    print_name == "moraxella catarrhalis, beta lactamase positive" ~ "moraxella catarrhalis, beta-lactamase positive",
+    print_name == "neisseria species, nonpathogenic" ~ "neisseria species",
+    print_name == "neisseria species, not gonorrhoeae or meningitidis" ~ "neisseria species",
+    print_name == "proteus vulgaris group" ~ "proteus vulgaris",
+    print_name == "proteus vulgaris/hauseri" ~ "proteus vulgaris",
+    print_name == "pseudomonas aeruginosa group" ~ "pseudomonas aeruginosa",
+    print_name == "pseudomonas fluorescens group" ~ "pseudomonas fluorescens",
+    print_name == "pseudomonas putida group" ~ "pseudomonas putida",
+    print_name == "pseudomonas species, not pseudomonas aeruginosa" ~ "pseudomonas species, not aeruginosa",
+    TRUE ~ print_name
+  )) %>%
+  mutate(print_name = case_when(
+    str_detect(print_name, "flora; ")                                          ~ "drop",
+    print_name == "gram-negative bacilli; no further workup, unless requested" ~ "drop",
+    print_name == "gram-negative bacillus"                                     ~ "drop",
+    print_name == "gram-negative organism"                                     ~ "drop",
+    print_name == "gram-negative rods"                                         ~ "drop",
+    print_name == "gram-negative bacilli, oxidase-positive"                    ~ "drop",
+    print_name == "mixed microorganisms"                                       ~ "drop",
+    print_name == "mixed microorganisms, gastrointestinal tract"               ~ "drop",
+    print_name == "mixed microorganisms, genitourinary tract"                  ~ "drop",
+    print_name == "mixed microorganisms, upper respiratory tract"              ~ "drop",
+    print_name == "normal flora"                                               ~ "drop",
+    print_name == "normal enteric flora"                                       ~ "drop",
+    print_name == "normal upper respiratory flora"                             ~ "drop",
+    print_name == "positive for unusual resistance esbl producer"              ~ "drop",
+    TRUE                                                                       ~ print_name
+  )) %>%
+  filter(print_name != "drop")
+
+cultures2 <- cultures %>%
+  filter(print_name %nin% gnb_names$print_name)
+
+cultures <- cultures %>%
+  filter(print_name %in% gnb_names$print_name)
+
+# remove stenotrophomonas
+cultures <- cultures %>%
+  filter(!str_detect(print_name, "stenotrophomonas"))
+
+n_distinct(cultures$culture_id)
+
+# keep cultures from 10 hospitals
+cultures <- cultures %>%
+  filter(hospital_id %in% c(4, 6, 7, 8, 9, 11, 14, 15, 17, 18)) %>%
+  distinct()
+
+n_distinct(cultures$culture_id)
+```
+
+
+
+if 2 cultures were taken from same patient within 5 days and grew same type of microbe, keep culture_id that had higher number_abx
+```{r}
+# slice to one row per microbe
+cultures1 <- cultures %>%
+  select(patient_id, admission_id, culture_id, hospital_id, collection_date, print_name, abx_string, sensitivity, number_abx) %>%
+  group_by(patient_id, culture_id, print_name, number_abx) %>%
+  dplyr::slice(1)
+
+# find time difference between microbes grown from same patient
+cultures1 <- cultures1 %>%
+  ungroup() %>%
+  arrange(collection_date) %>%
+  group_by(patient_id, print_name) %>%
+  mutate(microbes_num_times = dplyr::n()) %>%
+  mutate(time_difference_days = as.numeric(difftime(collection_date, lag(collection_date), units = "days"))) %>%
+  mutate(time_difference_days = round(time_difference_days, digits = 2)) %>%
+  mutate(time_difference_days = case_when(
+    microbes_num_times == 1 ~ 999,
+    TRUE                    ~ time_difference_days
+  ))
+
+# fill time difference so row that corresponds to first time that culture is grown in the
+# patient also has time difference
+cultures1 <- cultures1 %>%
+  ungroup() %>%
+  group_by(patient_id, print_name) %>%
+  fill(time_difference_days)
+
+# keep cultures that had more complete susceptibility info. (tested against greater # abx) if collected less than 5 days apart
+more_complete_suscept <- cultures1 %>%
+  ungroup() %>%
+  group_by(patient_id, print_name) %>%
+  filter(time_difference_days < 5) %>%
+  slice_max(n = 1, order_by = number_abx) %>%
+  select(patient_id, culture_id, print_name) %>%
+  distinct()
+
+# keep cultures that were collected more than 5 days apart, so it doesn't matter which one had
+# more complete susceptibility info
+time_no_factor <- cultures1 %>%
+  ungroup() %>%
+  group_by(patient_id, print_name) %>%
+  filter(time_difference_days >= 5) %>%
+  select(patient_id, culture_id, print_name) %>%
+  distinct()
+
+# bind all culture info to keep together
+cultures_to_keep <- more_complete_suscept %>%
+  rbind(time_no_factor)
+n_distinct(cultures_to_keep$culture_id)
+nrow(cultures_to_keep)
+
+# only keep info from original cultures file if it was deemed acceptable to keep
+cultures_to_analyze <- cultures %>%
+  inner_join(cultures_to_keep, by = c("patient_id", "culture_id", "print_name"))
+n_distinct(cultures_to_analyze$culture_id)
+
+# replace abx_number with 0 if microbe wasn't tested against abx
+cultures_to_analyze <- cultures_to_analyze %>%
+  mutate(number_abx = case_when(
+    is.na(abx_string) ~ 0,
+    TRUE              ~ number_abx
+  ))
+```
+
+```{r}
+# see how many unique culture_id - print_name pairs there are
+n_distinct(cultures_to_analyze$culture_id, cultures_to_analyze$print_name)
+```
+
+Export
+```{r}
+cultures_to_analyze %>% write_csv(here(paste0("output/complete_susceptibility_cultures_", Sys.Date(), ".csv")))
+```
+
